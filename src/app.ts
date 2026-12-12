@@ -39,6 +39,12 @@ export class App {
   #mode: Mode = "busy";
   #input = "";
   #message = "";
+  /** The chat a pending "end chat?" question is about, by id: rows can move while the question is open. */
+  #confirmId: string | null = null;
+  /** Keeps a character whose bytes arrive in two reads whole. */
+  #decoder = new TextDecoder();
+  /** Set from the first await of opening a chat until it is shown or has failed. */
+  #opening = false;
   #repos: Repo[] | null = null;
   #attached: Attached | null = null;
   #probe: ReplyCollector | null = null;
@@ -145,17 +151,23 @@ export class App {
       case "busy":
         return;
       default:
-        for (const key of splitKeys(bytes)) this.#listKey(key);
+        for (const key of splitKeys(bytes, this.#decoder)) {
+          // A key that opened a chat ends the list's turn; the rest of this read is dropped, not run as more list commands.
+          if (this.#opening || this.#attached) break;
+          this.#listKey(key);
+        }
     }
   }
 
   #listKey(key: string): void {
     if (this.#mode === "input") return this.#inputKey(key);
     if (this.#mode === "confirm") {
-      const s = this.#sessions[this.#selected];
+      const s = this.#sessions.find(x => x.id === this.#confirmId);
+      this.#confirmId = null;
       this.#mode = "list";
-      if ((key === "y" || key === "Y") && s) void this.#kill(s);
-      else this.#message = "";
+      if (key !== "y" && key !== "Y") this.#message = "";
+      else if (s) void this.#kill(s);
+      else this.#message = "That chat is already gone.";
       return this.#render();
     }
     const n = this.#sessions.length;
@@ -186,6 +198,7 @@ export class App {
           const s = this.#sessions[this.#selected]!;
           if (s.state === "running") {
             this.#mode = "confirm";
+            this.#confirmId = s.id;
             this.#message = `End chat ${this.#selected + 1} (${s.name})? y/n`;
           } else void this.#kill(s);
         }
@@ -325,8 +338,18 @@ export class App {
     } else this.#render();
   }
 
+  /** Open a chat in this window. One at a time: a second call while one is opening is ignored. */
   async #attach(ref: string): Promise<void> {
-    if (this.#attached) return;
+    if (this.#attached || this.#opening) return;
+    this.#opening = true;
+    try {
+      await this.#open(ref);
+    } finally {
+      this.#opening = false;
+    }
+  }
+
+  async #open(ref: string): Promise<void> {
     this.#mode = "busy";
     let conn: Connection;
     try {
@@ -443,9 +466,13 @@ export class App {
   }
 }
 
-/** Split list-screen input into keys: escape sequences whole, other characters one by one. */
-export function splitKeys(bytes: Uint8Array): string[] {
-  const s = new TextDecoder().decode(bytes);
+/**
+ * Split list-screen input into keys: escape sequences whole, other characters
+ * one by one. Pass the window's long-lived decoder so a character split across
+ * two reads comes out whole on the second.
+ */
+export function splitKeys(bytes: Uint8Array, decoder?: TextDecoder): string[] {
+  const s = decoder ? decoder.decode(bytes, { stream: true }) : new TextDecoder().decode(bytes);
   const keys: string[] = [];
   let i = 0;
   while (i < s.length) {

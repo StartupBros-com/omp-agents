@@ -149,7 +149,8 @@ export async function connect(paths: Paths, autostart = true): Promise<Connectio
   if (!conn) {
     if (!autostart) throw new Error("the omp-agents service is not running");
     startDaemon();
-    const deadline = Date.now() + 5000;
+    // Long enough for a service that is still ending its chats to finish, and for the new one to start.
+    const deadline = Date.now() + 10_000;
     while (!conn && Date.now() < deadline) {
       await Bun.sleep(40);
       if (existsSync(paths.socket)) conn = await tryOpen();

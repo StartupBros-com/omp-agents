@@ -67,7 +67,9 @@ export function parseProgramStatus(body: string): ProgramStatus | undefined | nu
 export class ModeTracker {
   #reader = new EscapeReader();
   #modes = new Map<number, boolean>();
-  #kitty: number[] = [];
+  /** kitty keyboard-mode stacks: the main and alternate screens each keep their own (kitty spec, "Progressive enhancement"). */
+  #kittyMain: number[] = [];
+  #kittyAlt: number[] = [];
   #modifyOtherKeys = 0;
   title = "";
   programStatus: ProgramStatus | undefined;
@@ -94,6 +96,15 @@ export class ModeTracker {
     return this.#kitty.length;
   }
 
+  get #onAltScreen(): boolean {
+    return ALT_SCREEN.some(m => this.#modes.get(m));
+  }
+
+  /** The stack for whichever screen the chat is on now. */
+  get #kitty(): number[] {
+    return this.#onAltScreen ? this.#kittyAlt : this.#kittyMain;
+  }
+
   #apply(t: Token): Query | undefined {
     if (t.type === "csi") return this.#csi(t);
     if (t.type === "osc") return this.#osc(t);
@@ -104,7 +115,8 @@ export class ModeTracker {
     if (t.type === "esc" && t.data === "c") {
       // RIS: full reset.
       this.#modes.clear();
-      this.#kitty = [];
+      this.#kittyMain = [];
+      this.#kittyAlt = [];
       this.#modifyOtherKeys = 0;
     }
     return undefined;
@@ -120,14 +132,15 @@ export class ModeTracker {
       return undefined;
     }
     if (final === "u" && !intermediates) {
+      const stack = this.#kitty;
       if (prefix === ">") {
-        this.#kitty.push(Number.parseInt(params || "0", 10) || 0);
-        if (this.#kitty.length > 32) this.#kitty.shift();
+        stack.push(Number.parseInt(params || "0", 10) || 0);
+        if (stack.length > 32) stack.shift();
         return undefined;
       }
       if (prefix === "<") {
         const n = Math.max(1, Number.parseInt(params || "1", 10) || 1);
-        this.#kitty.splice(Math.max(0, this.#kitty.length - n));
+        stack.splice(Math.max(0, stack.length - n));
         return undefined;
       }
       if (prefix === "=") {
@@ -136,8 +149,8 @@ export class ModeTracker {
         const mode = Number.parseInt(m || "1", 10) || 1;
         const cur = this.kittyFlags;
         const next = mode === 2 ? cur | flags : mode === 3 ? cur & ~flags : flags;
-        if (this.#kitty.length === 0) this.#kitty.push(next);
-        else this.#kitty[this.#kitty.length - 1] = next;
+        if (stack.length === 0) stack.push(next);
+        else stack[stack.length - 1] = next;
         return undefined;
       }
       if (prefix === "?" && params === "") return { key: "kitty-keyboard", raw: t.raw };
@@ -185,13 +198,20 @@ export class ModeTracker {
 
   /** Bytes that put a fresh window into the chat's terminal state. */
   replay(): string {
-    let out = "";
-    for (const m of ALT_SCREEN) if (this.#modes.get(m)) out += `\x1b[?${m}h`;
+    // Each stack is pushed while its own screen is showing. An alternate-screen
+    // stack the chat left behind is restored too, by a brief visit, so it is in
+    // place if the chat goes back to that screen.
+    let out = pushAll(this.#kittyMain);
+    if (this.#onAltScreen) {
+      for (const m of ALT_SCREEN) if (this.#modes.get(m)) out += `\x1b[?${m}h`;
+      out += pushAll(this.#kittyAlt);
+    } else if (this.#kittyAlt.length) {
+      out += `\x1b[?1049h${pushAll(this.#kittyAlt)}\x1b[?1049l`;
+    }
     for (const [mode, on] of this.#modes) {
       if (ALT_SCREEN.includes(mode) || NO_REPLAY.has(mode)) continue;
       if (on !== DEFAULT_ON.has(mode)) out += `\x1b[?${mode}${on ? "h" : "l"}`;
     }
-    for (const flags of this.#kitty) out += `\x1b[>${flags}u`;
     if (this.#modifyOtherKeys) out += `\x1b[>4;${this.#modifyOtherKeys}m`;
     if (this.title) out += `\x1b]2;${this.title}\x07`;
     return out;
@@ -201,15 +221,27 @@ export class ModeTracker {
   reset(): string {
     let out = "";
     if (this.#modes.get(2026)) out += "\x1b[?2026l";
-    if (this.#kitty.length) out += `\x1b[<${this.#kitty.length}u`;
+    // Pop each stack on its own screen: the alternate one before leaving it,
+    // the main one after; a left-behind alternate stack by a brief visit.
+    if (this.#onAltScreen) out += popAll(this.#kittyAlt);
     if (this.#modifyOtherKeys) out += "\x1b[>4;0m";
     for (const [mode, on] of this.#modes) {
       if (ALT_SCREEN.includes(mode) || mode === 2026) continue;
       if (on !== DEFAULT_ON.has(mode)) out += `\x1b[?${mode}${DEFAULT_ON.has(mode) ? "h" : "l"}`;
     }
     for (const m of ALT_SCREEN) if (this.#modes.get(m)) out += `\x1b[?${m}l`;
+    if (!this.#onAltScreen && this.#kittyAlt.length) out += `\x1b[?1049h${popAll(this.#kittyAlt)}\x1b[?1049l`;
+    out += popAll(this.#kittyMain);
     return `${out}\x1b[0m`;
   }
+}
+
+function pushAll(stack: number[]): string {
+  return stack.map(flags => `\x1b[>${flags}u`).join("");
+}
+
+function popAll(stack: number[]): string {
+  return stack.length ? `\x1b[<${stack.length}u` : "";
 }
 
 /** Restores the common modes when the service could not say which were on. */

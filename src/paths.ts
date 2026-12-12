@@ -7,6 +7,8 @@ export interface Paths {
   /** Holds the control socket. Private to the user (0700). */
   runtimeDir: string;
   socket: string;
+  /** Held locked by the running service for its whole life, so only one service owns the socket. */
+  lock: string;
   /** Holds state that should outlive one service run: the cached terminal replies, the log. */
   stateDir: string;
   logFile: string;
@@ -23,6 +25,7 @@ export function resolvePaths(env: Env = process.env): Paths {
     return {
       runtimeDir: join(root, "run"),
       socket: join(root, "run", "daemon.sock"),
+      lock: join(root, "run", "daemon.lock"),
       stateDir: join(root, "state"),
       logFile: join(root, "state", "daemon.log"),
       terminalReplies: join(root, "state", "terminal-replies.json"),
@@ -36,6 +39,7 @@ export function resolvePaths(env: Env = process.env): Paths {
   return {
     runtimeDir,
     socket: join(runtimeDir, "daemon.sock"),
+    lock: join(runtimeDir, "daemon.lock"),
     stateDir,
     logFile: join(stateDir, "daemon.log"),
     terminalReplies: join(stateDir, "terminal-replies.json"),

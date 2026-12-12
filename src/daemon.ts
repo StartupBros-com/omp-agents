@@ -1,7 +1,8 @@
 import type { Socket } from "bun";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { loadConfig } from "./config.ts";
+import { tryLock } from "./lock.ts";
 import { checkPrivateDir, type Paths, resolvePaths } from "./paths.ts";
 import {
   type ClientEvent,
@@ -19,6 +20,8 @@ import { Session, type Viewer } from "./session.ts";
 
 /** With no chats and no windows for this long, the service exits. */
 const IDLE_EXIT_MS = Number(process.env.OMP_AGENTS_IDLE_EXIT_MS ?? 5 * 60 * 1000);
+/** How long a new service waits for one that holds the lock but is not answering (starting, or ending its chats). */
+const LOCK_WAIT_MS = 8000;
 /** Environment variables that describe one window or multiplexer, not the user's shell; a chat should not inherit them. */
 const WINDOW_ONLY_ENV = /^(OMP_AGENTS_|TMUX|TMUX_PANE|STY|WINDOWID|WEZTERM_PANE|WEZTERM_UNIX_SOCKET|KITTY_WINDOW_ID|KITTY_LISTEN_ON|ZELLIJ)/;
 
@@ -40,6 +43,8 @@ export class Daemon {
   #idleSince = Date.now();
   #server: ReturnType<typeof Bun.listen<Conn>> | null = null;
   #ticker: ReturnType<typeof setInterval> | null = null;
+  #lockFd: number | null = null;
+  #stopping: Promise<void> | null = null;
 
   constructor(paths: Paths = resolvePaths()) {
     this.paths = paths;
@@ -57,9 +62,24 @@ export class Daemon {
     mkdirSync(this.paths.runtimeDir, { recursive: true, mode: 0o700 });
     checkPrivateDir(this.paths.runtimeDir);
     mkdirSync(this.paths.stateDir, { recursive: true, mode: 0o700 });
+    // Only the holder of the lock may remove or create the socket, so two
+    // services started at once can never unlink each other's live socket.
+    // A holder that does not answer is starting up or shutting down; wait for it.
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    for (;;) {
+      this.#lockFd = tryLock(this.paths.lock);
+      if (this.#lockFd !== null) break;
+      if (await socketAnswers(this.paths.socket)) return false; // another service is running
+      if (Date.now() > deadline) {
+        this.log("another service holds the lock but never answered; not starting");
+        return false;
+      }
+      await Bun.sleep(100);
+    }
     if (existsSync(this.paths.socket)) {
       if (await socketAnswers(this.paths.socket)) {
-        return false; // another service is already running
+        this.#releaseLock();
+        return false; // a service from a version without the lock
       }
       unlinkSync(this.paths.socket);
     }
@@ -87,16 +107,37 @@ export class Daemon {
     return true;
   }
 
-  stop(): void {
-    for (const s of this.sessions.values()) s.kill();
-    if (this.#ticker) clearInterval(this.#ticker);
-    this.#server?.stop(true);
+  /**
+   * Stop taking work, end every chat and wait for each to be gone (SIGKILL
+   * after the grace period), then remove the socket while still holding the
+   * lock. Calling it again returns the same promise.
+   */
+  stop(): Promise<void> {
+    this.#stopping ??= (async () => {
+      if (this.#ticker) clearInterval(this.#ticker);
+      this.#server?.stop(true);
+      await Promise.all([...this.sessions.values()].map(s => s.kill()));
+      if (this.#lockFd !== null) {
+        try {
+          unlinkSync(this.paths.socket);
+        } catch {
+          // already gone
+        }
+      }
+      this.#releaseLock();
+      this.log("stopped");
+    })();
+    return this.#stopping;
+  }
+
+  #releaseLock(): void {
+    if (this.#lockFd === null) return;
     try {
-      unlinkSync(this.paths.socket);
+      closeSync(this.#lockFd);
     } catch {
-      // already gone
+      // already closed
     }
-    this.log("stopped");
+    this.#lockFd = null;
   }
 
   #open(socket: Socket<Conn>): void {
@@ -181,7 +222,7 @@ export class Daemon {
         return this.#new(req).info();
       case "kill": {
         const s = this.#find(req.session);
-        if (s.state === "running") s.kill();
+        if (s.state === "running") void s.kill();
         else this.sessions.delete(s.id);
         this.#changed();
         return true;
@@ -210,10 +251,7 @@ export class Daemon {
         }
         return true;
       case "shutdown":
-        setTimeout(() => {
-          this.stop();
-          process.exit(0);
-        }, 50);
+        setTimeout(() => void this.stop().then(() => process.exit(0)), 50);
         return true;
       default:
         throw new Error(`unknown request ${(req as { op?: string }).op}`);
@@ -234,6 +272,7 @@ export class Daemon {
   }
 
   #new(req: Extract<Request, { op: "new" }>): Session {
+    if (this.#stopping) throw new Error("the omp-agents service is stopping");
     const config = loadConfig(this.paths.configFile, req.env ?? process.env);
     const argv = req.argv?.length ? req.argv : [...config.command];
     if (req.prompt) argv.push(req.prompt);
@@ -273,8 +312,7 @@ export class Daemon {
     if (running || this.#conns.size > 0) this.#idleSince = Date.now();
     else if (Date.now() - this.#idleSince > IDLE_EXIT_MS) {
       this.log("idle with no chats and no windows; exiting");
-      this.stop();
-      process.exit(0);
+      void this.stop().then(() => process.exit(0));
     }
   }
 }
@@ -317,9 +355,6 @@ export async function runDaemon(): Promise<void> {
   if (!(await daemon.start())) process.exit(0);
   process.on("SIGHUP", () => {}); // never tied to a window
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
-    process.on(sig, () => {
-      daemon.stop();
-      process.exit(0);
-    });
+    process.on(sig, () => void daemon.stop().then(() => process.exit(0)));
   }
 }

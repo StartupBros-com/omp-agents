@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { splitKeys } from "../src/app.ts";
 import { splitCommand } from "../src/config.ts";
 import { EscapeReader, latin1Encode } from "../src/escapes.ts";
 import { type InputPiece, KeyParser } from "../src/keys.ts";
@@ -88,6 +89,28 @@ describe("mode tracker", () => {
     t.feed("\x1b[<5u");
     expect(t.kittyDepth).toBe(0);
     expect(t.reset()).not.toContain("\x1b[<");
+  });
+
+  test("the main and alternate screens keep separate kitty stacks, each undone on its own screen", () => {
+    const t = new ModeTracker();
+    t.feed("\x1b[>5u\x1b[?1049h\x1b[>1u");
+    expect(t.kittyFlags).toBe(1);
+    expect(t.kittyDepth).toBe(1);
+    // Leaving: pop the alternate push before leaving that screen, then the main push on the main screen.
+    expect(t.reset()).toBe("\x1b[<1u\x1b[?1049l\x1b[<1u\x1b[0m");
+    // A fresh window gets the main push on the main screen, then the alternate push on the alternate screen.
+    expect(t.replay()).toBe("\x1b[>5u\x1b[?1049h\x1b[>1u");
+    t.feed("\x1b[?1049l");
+    expect(t.kittyFlags).toBe(5);
+    t.feed("\x1b[?1049h");
+    expect(t.kittyFlags).toBe(1); // the alternate stack is still there on return, as in kitty
+  });
+
+  test("an alternate-screen push left behind is still undone when leaving from the main screen", () => {
+    const t = new ModeTracker();
+    t.feed("\x1b[>5u\x1b[?1049h\x1b[>1u\x1b[?1049l");
+    expect(t.reset()).toBe("\x1b[?1049h\x1b[<1u\x1b[?1049l\x1b[<1u\x1b[0m");
+    expect(t.replay()).toBe("\x1b[>5u\x1b[?1049h\x1b[>1u\x1b[?1049l");
   });
 
   test("never replays synchronized output but always ends it", () => {
@@ -225,6 +248,10 @@ describe("key parser", () => {
     ["kitty Alt+2 with alternate keys", "\x1b[50:64;3u", { kind: "jump", index: 2 }],
     ["kitty Alt+Shift+1 counts as Alt+1", "\x1b[49;4u", { kind: "jump", index: 1 }],
     ["kitty Ctrl+\\", "\x1b[92;5u", { kind: "leave" }],
+    ["kitty Alt+0 with Num Lock on", "\x1b[48;131u", { kind: "leave" }],
+    ["kitty Alt+0 with Caps Lock on", "\x1b[48;67u", { kind: "leave" }],
+    ["kitty Alt+4 with both locks on", "\x1b[52;195u", { kind: "jump", index: 4 }],
+    ["kitty Ctrl+\\ with Num Lock on", "\x1b[92;133u", { kind: "leave" }],
     ["modifyOtherKeys Alt+0", "\x1b[27;3;48~", { kind: "leave" }],
     ["win32 Alt+0 down", "\x1b[48;11;48;1;2;1_", { kind: "leave" }],
     ["win32 right-Alt+5 down", "\x1b[53;6;53;1;1;1_", { kind: "jump", index: 5 }],
@@ -256,6 +283,16 @@ describe("key parser", () => {
     }
   });
 
+  test("with a lock key on, repeats and releases of our keys are swallowed, and Ctrl+Alt+0 is not ours", () => {
+    const p = new KeyParser();
+    const got = [...p.push(enc("\x1b[48;131:2u")), ...p.push(enc("\x1b[48;131:3u"))];
+    expect(actions(got)).toEqual([]);
+    expect(passed(got)).toBe("");
+    const ctrlAlt = new KeyParser().push(enc("\x1b[48;135u"));
+    expect(actions(ctrlAlt)).toEqual([]);
+    expect(passed(ctrlAlt)).toBe("\x1b[48;135u");
+  });
+
   test("a lone ESC is held until flushed, then passed on", () => {
     const p = new KeyParser();
     expect(p.push(enc("\x1b"))).toEqual([]);
@@ -268,6 +305,14 @@ describe("key parser", () => {
     const got = p.push(enc("\x1b0\x1c"));
     expect(actions(got)).toEqual([]);
     expect(passed(got)).toBe("\x1b0\x1c");
+  });
+});
+
+describe("list keys", () => {
+  test("a character whose bytes arrive in two reads comes out whole", () => {
+    const decoder = new TextDecoder();
+    expect(splitKeys(new Uint8Array([0x61, 0xcf]), decoder)).toEqual(["a"]);
+    expect(splitKeys(new Uint8Array([0x80, 0x62]), decoder)).toEqual(["π", "b"]);
   });
 });
 

@@ -47,6 +47,7 @@ export class Session {
   #replies: () => TerminalReplies;
   #onChange: () => void;
   #nudge: ReturnType<typeof setTimeout> | null = null;
+  #killing: Promise<void> | null = null;
 
   constructor(spec: SessionSpec, replies: () => TerminalReplies, onChange: () => void) {
     this.id = spec.id;
@@ -181,13 +182,26 @@ export class Session {
     this.#terminal.resize(cols, rows);
   }
 
-  /** End the chat: SIGTERM to its whole process group, SIGKILL after a grace period. */
-  kill(): void {
-    if (this.state !== "running") return;
-    signalGroup(this.proc.pid, "SIGTERM");
-    setTimeout(() => {
-      if (this.state === "running") signalGroup(this.proc.pid, "SIGKILL");
-    }, KILL_GRACE_MS).unref();
+  /**
+   * End the chat: SIGTERM to its whole process group, then SIGKILL to whatever
+   * is left of the group after the grace period. The group is tracked apart
+   * from the chat's own process, which can exit while a child it started
+   * ignores the signal. Resolves once the group is gone or has had SIGKILL.
+   */
+  kill(): Promise<void> {
+    if (this.#killing) return this.#killing;
+    const group = this.proc.pid;
+    if (this.state !== "running" && !groupAlive(group)) return Promise.resolve();
+    signalGroup(group, "SIGTERM");
+    this.#killing = (async () => {
+      const deadline = Date.now() + KILL_GRACE_MS;
+      while (Date.now() < deadline) {
+        if (this.state !== "running" && !groupAlive(group)) return;
+        await Bun.sleep(50);
+      }
+      if (this.state === "running" || groupAlive(group)) signalGroup(group, "SIGKILL");
+    })();
+    return this.#killing;
   }
 
   #exited(code: number | null): void {
@@ -204,6 +218,16 @@ export class Session {
       // already closed
     }
     this.#onChange();
+  }
+}
+
+/** Whether any process is left in the group the chat leads (its pid is the group id). */
+function groupAlive(group: number): boolean {
+  try {
+    process.kill(-group, 0);
+    return true;
+  } catch {
+    return false;
   }
 }
 

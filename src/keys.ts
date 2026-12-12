@@ -31,6 +31,8 @@ const MAX_SEQ = 64;
 const MOD_SHIFT = 1;
 const MOD_ALT = 2;
 const MOD_CTRL = 4;
+/** kitty also reports Caps Lock (64) and Num Lock (128) in the modifier field; neither changes which shortcut was pressed. */
+const KITTY_LOCKS = 64 | 128;
 
 function digitAction(digit: number): Action {
   return digit === 0 ? { kind: "leave" } : { kind: "jump", index: digit };
@@ -138,7 +140,7 @@ export class KeyParser {
   #kitty(fields: string[]): Action | null | undefined {
     const code = Number.parseInt((fields[0] ?? "").split(":")[0] ?? "", 10);
     const [modStr, eventStr] = (fields[1] ?? "1").split(":");
-    const mods = (Number.parseInt(modStr || "1", 10) || 1) - 1;
+    const mods = ((Number.parseInt(modStr || "1", 10) || 1) - 1) & ~KITTY_LOCKS;
     const event = Number.parseInt(eventStr || "1", 10) || 1;
     if (!Number.isFinite(code)) return undefined;
     const action = this.#keyFor(code, mods);

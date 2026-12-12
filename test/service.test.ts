@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { SessionInfo } from "../src/protocol.ts";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Connection } from "../src/client.ts";
+import { Daemon } from "../src/daemon.ts";
+import { resolvePaths } from "../src/paths.ts";
+import { PROTOCOL_VERSION, type SessionInfo } from "../src/protocol.ts";
 import { Collector, pidAlive, Sandbox, waitFor } from "./helpers.ts";
 
 let box: Sandbox | undefined;
@@ -19,6 +25,31 @@ async function newChat(b: Sandbox, extra: Record<string, unknown> = {}): Promise
   started += 1;
   await b.ready(started);
   return info;
+}
+
+/** Live processes in a process group (Linux /proc). */
+function groupMembers(group: number): number[] {
+  const members: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      // After the command name, which is in parentheses: state, ppid, pgrp.
+      const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (Number(pgrp) === group && state !== "Z") members.push(Number(entry));
+    } catch {
+      // the process ended while we looked
+    }
+  }
+  return members;
+}
+
+function killQuietly(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // already gone
+  }
 }
 
 async function attach(b: Sandbox, id: string, cols: number, rows: number) {
@@ -187,6 +218,72 @@ describe("service", () => {
     await c.request({ op: "kill", session: "1" });
     await waitFor(() => !pidAlive(chat.pid), 5000, "the chat to end");
     c.close();
+  });
+
+  test("ending a chat whose program exits but leaves a child that ignores signals ends the child too", async () => {
+    box = new Sandbox();
+    await box.startDaemon();
+    const c = await box.connect();
+    const chat = await c.request<SessionInfo>({
+      op: "new",
+      cwd: box.dir,
+      argv: ["sh", "-c", "(trap '' TERM HUP; exec sleep 60) & wait"],
+      env: box.env,
+    });
+    try {
+      await waitFor(() => groupMembers(chat.pid).length >= 2, 3000, "the chat's child to start");
+      await c.request({ op: "kill", session: chat.id });
+      await waitFor(() => groupMembers(chat.pid).length === 0, 6000, "the whole process group to be gone");
+    } finally {
+      for (const pid of groupMembers(chat.pid)) killQuietly(pid);
+      c.close();
+    }
+  }, 15_000);
+
+  test("stopping the service ends a chat that ignores SIGTERM and SIGHUP before the service exits", async () => {
+    box = new Sandbox();
+    const service = await box.startDaemon();
+    const c = await box.connect();
+    const chat = await c.request<SessionInfo>({
+      op: "new",
+      cwd: box.dir,
+      argv: ["sh", "-c", "trap '' TERM HUP; exec sleep 60"],
+      env: box.env,
+    });
+    try {
+      await waitFor(() => readFileSync(`/proc/${chat.pid}/cmdline`, "utf8").startsWith("sleep"), 3000, "the chat to be running sleep");
+      await c.request({ op: "shutdown" });
+      await service.exited;
+      await waitFor(() => !pidAlive(chat.pid), 2000, "the chat to be gone once the service has exited");
+    } finally {
+      killQuietly(chat.pid);
+      c.close();
+    }
+  }, 15_000);
+
+  test("two services started together over a stale socket: one runs, and its socket survives the other", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omp-agents-race-"));
+    const paths = resolvePaths({ OMP_AGENTS_HOME: dir });
+    mkdirSync(paths.runtimeDir, { recursive: true, mode: 0o700 });
+    writeFileSync(paths.socket, ""); // left behind: nothing listens on it
+    const a = new Daemon(paths);
+    const b = new Daemon(paths);
+    try {
+      const started = await Promise.all([a.start(), b.start()]);
+      expect(started.filter(Boolean).length).toBe(1);
+      const winner = started[0] ? a : b;
+      const conn = await Connection.open(paths.socket);
+      expect((await conn.request<{ version: number }>({ op: "hello", version: PROTOCOL_VERSION })).version).toBe(PROTOCOL_VERSION);
+      conn.close();
+      await winner.stop();
+      expect(existsSync(paths.socket)).toBe(false);
+      const next = new Daemon(paths);
+      expect(await next.start()).toBe(true); // the lock went with the stopped service
+      await next.stop();
+    } finally {
+      await Promise.all([a.stop(), b.stop()]);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a socket folder another user could open is made private", async () => {

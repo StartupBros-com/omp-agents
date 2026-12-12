@@ -86,6 +86,45 @@ describe("window", () => {
     await w.out.waitFor("pong");
   });
 
+  test("ending a chat ends the one the question named, even if the list changed before the answer", async () => {
+    box = new Sandbox();
+    await box.startDaemon();
+    const c = await box.connect();
+    await c.request({ op: "new", cwd: box.dir, name: "gone", argv: ["sh", "-c", "exit 0"], env: box.env });
+    await c.request({ op: "new", cwd: box.dir, name: "asked", argv: ["sleep", "60"], env: box.env });
+    await c.request({ op: "new", cwd: box.dir, name: "other", argv: ["sleep", "60"], env: box.env });
+    await waitFor(async () => (await sessions(box!))[0]!.state === "exited", 3000, "the first chat to end");
+    const w = open([]);
+    await w.out.waitFor(/2 running/, 8000);
+    const mark = w.out.mark();
+    w.type("jx"); // select the second row, "asked", and ask to end it
+    await w.out.waitFor(/End chat 2 \(asked\)\? y\/n/, 3000, mark);
+    await c.request({ op: "kill", session: "gone" }); // another window clears the ended chat: rows move up
+    await waitFor(async () => (await sessions(box!)).length === 2, 3000, "the ended chat to be cleared");
+    await Bun.sleep(200); // let the list update reach the window
+    w.type("y");
+    const byName = async (name: string) => (await sessions(box!)).find(s => s.name === name)!;
+    await waitFor(async () => (await byName("asked")).state === "exited", 5000, "the chat the question named to end");
+    expect((await byName("other")).state).toBe("running");
+    c.close();
+  });
+
+  test("keys typed together on the list open one chat, not two at once", async () => {
+    box = new Sandbox();
+    await box.startDaemon();
+    const c = await box.connect();
+    await c.request({ op: "new", cwd: box.dir, argv: ["sleep", "60"], env: box.env });
+    await c.request({ op: "new", cwd: box.dir, argv: ["sleep", "60"], env: box.env });
+    c.close();
+    const w = open([]);
+    await w.out.waitFor(/2 running/, 8000);
+    w.type("12"); // one read: "1" opens chat 1; "2" must not open chat 2 behind it
+    await waitFor(async () => (await sessions(box!))[0]!.attached, 5000, "chat 1 to open");
+    await Bun.sleep(500);
+    const list = await sessions(box);
+    expect(list.map(s => s.attached)).toEqual([true, false]);
+  });
+
   test("leaving puts the window back: modes the chat turned on are turned off", async () => {
     box = new Sandbox({ FIXTURE_DRAW_ON_START: "1" });
     const w = open(["new"]);
