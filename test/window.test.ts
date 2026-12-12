@@ -67,6 +67,22 @@ describe("window", () => {
     });
   }
 
+  test("the leave signal (Left on an empty omp prompt) leaves the chat and never reaches the terminal", async () => {
+    box = new Sandbox({ FIXTURE_DRAW_ON_START: "1", FIXTURE_LEAVE_ON_LEFT: "1" });
+    const w = open(["new"]);
+    await w.out.waitFor(/SCREEN 100x30/, 8000);
+    const before = w.out.mark();
+    w.type("\x1b[D");
+    await w.out.waitFor(/1 running/, 3000, before);
+    // omp got the Left; the window acted on what the chat wrote back.
+    expect(Buffer.from(box.received()).toString("latin1")).toBe("\x1b[D");
+    expect(w.out.text).not.toContain("\x1b_omp-agents");
+    expect(w.out.text).not.toContain("leave\x1b\\");
+    w.type("more"); // typed in the list now, not the chat
+    await Bun.sleep(300);
+    expect(Buffer.from(box.received()).toString("latin1")).toBe("\x1b[D");
+  });
+
   test("Alt+1..9 jumps from one chat straight into another", async () => {
     box = new Sandbox({ FIXTURE_DRAW_ON_START: "1" });
     const w = open(["new"]);

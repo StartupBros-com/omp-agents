@@ -8,6 +8,7 @@
  *   replay can be checked.
  * - Answers "ping" with "pong", "flood" with $FLOOD_BYTES of a known pattern,
  *   and "query" by asking its terminal for DA1.
+ * - With $FIXTURE_LEAVE_ON_LEFT, answers Left with the leave signal, split in two.
  */
 import { appendFileSync } from "node:fs";
 
@@ -53,6 +54,11 @@ process.stdin.on("data", (chunk: Buffer) => {
     process.stdout.write("FLOOD-END\r\n");
   }
   if (typed.endsWith("query\r")) process.stdout.write("\x1b[c");
+  // What omp-agents' omp extension writes for Left on an empty prompt, split across two writes.
+  if (process.env.FIXTURE_LEAVE_ON_LEFT && chunk.toString("latin1") === "\x1b[D") {
+    process.stdout.write("\x1b_omp-agents:");
+    setTimeout(() => process.stdout.write("leave\x1b\\"), 30);
+  }
   // Status records the way omp writes them (OSC 7501), and a UTF-8 title.
   if (typed.endsWith("block\r")) {
     const msg = Buffer.from("Allow bash: ls -la").toString("base64");
