@@ -242,9 +242,9 @@ export class App {
       case "pagedown":
         return this.#select(this.#selected + this.#chatRows());
       case "home":
-        return this.#prompt.empty ? this.#select(0) : this.#prompt.home();
+        return this.#select(0);
       case "end":
-        return this.#prompt.empty ? this.#select(n - 1) : this.#prompt.end();
+        return this.#select(n - 1);
       case "right":
         if (!this.#prompt.empty) return this.#prompt.right();
         if (n) void this.#attach(this.#sessions[this.#selected]!.id);

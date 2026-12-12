@@ -42,7 +42,7 @@ omp-agents stop                 # end every chat and stop the background service
 | Key | Does |
 |---|---|
 | ↑ ↓, PgUp PgDn | move the highlight, whether or not something is typed |
-| Home End | first or last chat; with something typed, start or end of the prompt |
+| Home End | first or last chat |
 | Enter | start a chat from the prompt; with nothing typed, open the highlighted chat |
 | → | open the highlighted chat (with nothing typed) |
 | Alt+1 … Alt+9 | open chat N |

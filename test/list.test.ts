@@ -99,6 +99,38 @@ describe("list keys", () => {
     await waitFor(async () => (await sessions(box!))[1]!.attached, 5000, "chat 2 to open");
   });
 
+  test("Home and End move the highlight even with a message typed, and leave the message alone", async () => {
+    const w = await listWith(["one", "two", "three"]);
+    let mark = w.out.mark();
+    w.type("draft");
+    await prompted(w, "draft", mark);
+    mark = w.out.mark();
+    w.type("\x1b[F");
+    await highlighted(w, 3, mark);
+    await prompted(w, "draft", mark);
+    mark = w.out.mark();
+    w.type("\x1b[H");
+    await highlighted(w, 1, mark);
+    await prompted(w, "draft", mark);
+  });
+
+  test("after leaving a chat that turned paste mode off and on, the list has it on again", async () => {
+    // The fixture chat turns bracketed paste on; leaving resets every mode the chat set, then the list sets its own.
+    box = new Sandbox({ FIXTURE_DRAW_ON_START: "1" });
+    const w = open(["new"]);
+    await w.out.waitFor(/SCREEN/, 8000);
+    const left = w.out.mark();
+    w.type("\x1b0");
+    await w.out.waitFor(/1 running/, 3000, left);
+    const toggles = [...w.out.text.slice(left).matchAll(/\x1b\[\?2004([hl])/g)].map(m => m[1]);
+    expect(toggles.at(-1)).toBe("h");
+    const mark = w.out.mark();
+    w.type("\x1b[200~first\rsecond\r\x1b[201~");
+    await prompted(w, "first second ", mark);
+    await Bun.sleep(300);
+    expect((await sessions(box)).length).toBe(1);
+  });
+
   test("End and PgUp keep the highlighted row on screen when there are more chats than rows", async () => {
     const w = await listWith(["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"], 12);
     let mark = w.out.mark();
