@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import type { ExtensionFlag } from "./leave.ts";
 
 /** User settings, read from config.json (see paths.ts) with environment overrides. */
 export interface Config {
@@ -8,7 +9,11 @@ export interface Config {
   command: string[];
   /** Folders whose immediate child git repos are offered as `@repo` targets. */
   projects: string[];
+  /** How the command loads omp-agents' omp extension (Left on an empty prompt leaves). Unset: `-e` when the command is omp itself, else none. */
+  extensionFlag?: ExtensionFlag;
 }
+
+const EXTENSION_FLAGS = ["-e", "--extension", "--trusted-extension"];
 
 type Env = Record<string, string | undefined>;
 
@@ -65,5 +70,10 @@ export function loadConfig(configFile: string, env: Env = process.env): Config {
   const command = fromEnv ?? asStringArray(raw.command, "command") ?? ["omp"];
   if (command.length === 0 || !command[0]) throw new Error("the chat command is empty");
   const projects = (asStringArray(raw.projects, "projects") ?? []).map(expandHome);
-  return { command, projects };
+  const flag = raw.extensionFlag;
+  if (flag !== undefined && flag !== false && !EXTENSION_FLAGS.includes(flag as string)) {
+    throw new Error(`config field "extensionFlag" must be one of ${EXTENSION_FLAGS.map(f => `"${f}"`).join(", ")} or false`);
+  }
+  // The flag belongs to the configured command; a command from OMP_AGENTS_COMMAND gets the default.
+  return { command, projects, ...(flag === undefined || fromEnv ? {} : { extensionFlag: flag as ExtensionFlag }) };
 }

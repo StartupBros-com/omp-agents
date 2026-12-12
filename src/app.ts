@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { type Config, loadConfig } from "./config.ts";
 import { Connection, connect, windowEnv } from "./client.ts";
 import { DEFAULT_KEYMAP, ESC_WAIT_MS, KeyParser } from "./keys.ts";
+import { chatArgv, LeaveScanner } from "./leave.ts";
 import { ListInput, listKey } from "./listkeys.ts";
 import { GENERIC_RESET } from "./modes.ts";
 import { type Paths, resolvePaths } from "./paths.ts";
@@ -31,6 +32,8 @@ interface Attached {
   conn: Connection;
   session: SessionInfo;
   keys: KeyParser;
+  /** Watches the chat's output for the leave signal (Left on an empty omp prompt). */
+  scan: LeaveScanner;
   escTimer: ReturnType<typeof setTimeout> | null;
   leaveTimer: ReturnType<typeof setTimeout> | null;
   /** Chat to open once this one is left (Alt+N from inside a chat). */
@@ -392,6 +395,7 @@ export class App {
       const info = await this.#watch.request<SessionInfo>({
         op: "new",
         cwd: target.cwd,
+        argv: chatArgv(this.#config.command, this.#config.extensionFlag),
         prompt: target.prompt,
         cols: process.stdout.columns,
         rows: process.stdout.rows,
@@ -517,12 +521,16 @@ export class App {
       conn,
       session: undefined as unknown as SessionInfo,
       keys: new KeyParser(DEFAULT_KEYMAP),
+      scan: new LeaveScanner(),
       escTimer: null,
       leaveTimer: null,
     };
     this.#attached = attached;
     conn.onData = bytes => {
-      if (this.#attached === attached) this.#out(bytes);
+      if (this.#attached !== attached) return;
+      const { bytes: show, leave } = attached.scan.push(bytes);
+      if (show.length) this.#out(show);
+      if (leave && !attached.leaveTimer) this.#leave(attached);
     };
     conn.onEvent = ev => {
       if (ev.ev === "detached") this.#finishAttach(attached, ev.reason, ev.reset);

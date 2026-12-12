@@ -57,10 +57,11 @@ omp-agents stop                 # end every chat and stop the background service
 
 | Key | Does |
 |---|---|
-| Alt+0 or Ctrl+\\ | back to the list |
+| ← on an empty prompt | back to the list |
+| Alt+0 or Ctrl+\\ | back to the list, from anywhere in omp |
 | Alt+1 … Alt+9 | switch to chat N |
 
-omp binds none of these. A chat started with a first message runs in the background and the list stays up; a chat started without one opens straight away.
+omp binds none of the Alt and Ctrl keys here. ← is omp's own key, so omp-agents loads a small omp extension into each chat it starts to tell it when ← lands on an empty prompt (see [Settings](#settings)). ← still moves the cursor when the prompt holds text, and does what omp does in its menus and dialogs. In these chats ← ← no longer opens omp's Agent Hub, because the first ← leaves; Alt+A and `/hub` still open it. A chat started with a first message runs in the background and the list stays up; a chat started without one opens straight away.
 
 **Status** comes from omp itself. omp reports its run state over the [OSC 7501 program-status protocol](https://mitchellh.com/writing/program-status-osc7501) by default, and the list shows it as it changes:
 
@@ -88,6 +89,7 @@ A program that doesn't send these reports shows as working while it is drawing o
 
 - `command`: what to run for each chat. Point it at a wrapper script if you launch omp through one. `OMP_AGENTS_COMMAND` overrides it for one run.
 - `projects`: folders whose immediate subfolders are git repos, for `@repo`. With none set, `@repo` looks in the current folder.
+- `extensionFlag`: how `command` loads omp-agents' omp extension, which makes ← on an empty prompt go back to the list. Unset, a `command` that runs `omp` itself gets `-e`, and any other command gets nothing, since a launcher may already pass `--trusted-extension` and omp refuses to mix the two. Set `"--trusted-extension"` for such a launcher (it must pass extra arguments on to omp), `"-e"` for one that doesn't, or `false` to leave ← to omp.
 
 ## How it works
 
@@ -95,6 +97,7 @@ A small background service (started on first use, over a private Unix socket) ru
 
 - **Opening a chat** relays bytes straight between your terminal and omp. The service puts your terminal into the modes the chat switched on (bracketed paste, keyboard protocols, mouse), then resizes the chat to your window and makes omp redraw itself, history included.
 - **Leaving** puts your terminal back the way it was. The leave and switch keys are caught before they reach omp, in every keyboard encoding (legacy, kitty, modifyOtherKeys, win32-input-mode).
+- **← to leave** comes from omp. An extension can't ask omp which view has focus, and omp reads ← on an empty prompt before an extension's key handler would, so the extension ([`extension/omp-agents.ts`](extension/omp-agents.ts)) puts F20, a key omp binds to nothing, in front of each ←. Only the prompt receives that F20, and only while it has focus; when the prompt is empty and the main chat is showing, the extension writes a private escape string to the terminal. The window takes it out of the chat's output and leaves the chat. The ← itself always goes on to omp.
 - **Background chats** keep running when you close the window. omp asks its terminal questions at startup (colours, keyboard support); when no window is open, the service answers with the replies your real terminal gave the last time the list started, and stays silent on anything your terminal didn't answer.
 - **Status** is read from omp's OSC 7501 reports in the chat's output stream.
 
