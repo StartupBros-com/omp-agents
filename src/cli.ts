@@ -17,9 +17,11 @@ Usage:
   omp-agents kill <n|name>       end a chat
   omp-agents stop                end every chat and stop the background service
 
-In the list: Enter or 1-9 opens a chat, n starts one, x ends one, q quits
-(chats keep running). Inside a chat: Alt+0 or Ctrl+\\ goes back to the list,
-Alt+1..9 switches to chat N.
+In the list: type a message and press Enter to start a chat (begin with
+@repo to pick a repo). Arrows move the highlight; Enter on an empty prompt
+opens the highlighted chat; Alt+1..9 opens chat N; Ctrl+X ends one; Ctrl+C
+quits (chats keep running). Inside a chat: Alt+0 or Ctrl+\\ goes back to the
+list, Alt+1..9 switches to chat N.
 
 Settings: ~/.config/omp-agents/config.json, for example
   { "command": ["omp"], "projects": ["~/code"] }

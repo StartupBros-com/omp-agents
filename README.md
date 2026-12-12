@@ -37,7 +37,21 @@ omp-agents kill 2               # end chat 2
 omp-agents stop                 # end every chat and stop the background service
 ```
 
-**In the list:** Enter or 1–9 opens a chat. `n` (or `@`) starts one: type `@repo` and an optional first message, a path, or just a message for the current folder. Tab completes repo names. `x` ends a chat. `q` quits the list; your chats keep running.
+**In the list,** just type, as in Claude Code's agent view. A message and Enter start a chat that works in the background while the list stays up. Begin with `@repo` to run it in one of your repos (Tab, or ↑↓ then Tab, picks from the matches) or with a path (`.`, `~/code/app`). `@repo` or a path with no message opens the new chat straight away. With nothing typed, Enter opens the highlighted chat.
+
+| Key | Does |
+|---|---|
+| ↑ ↓, PgUp PgDn | move the highlight, whether or not something is typed |
+| Home End | first or last chat |
+| Enter | start a chat from the prompt; with nothing typed, open the highlighted chat |
+| → | open the highlighted chat (with nothing typed) |
+| Alt+1 … Alt+9 | open chat N |
+| Tab | take the highlighted `@repo` suggestion |
+| Ctrl+X | end the highlighted chat: twice within 2 s for a running chat, once to clear an ended one |
+| Esc | clear the prompt |
+| Ctrl+C | clear the prompt; on an empty prompt, quit the list (your chats keep running) |
+
+← → Ctrl+A Ctrl+E Ctrl+U Ctrl+K Ctrl+W and Delete edit the prompt. A message for the current folder needs at least 4 characters, so a stray key and Enter start nothing, and pasted text goes into the prompt whole, its line breaks turned into spaces.
 
 **Inside a chat:** everything you type goes to omp, except:
 

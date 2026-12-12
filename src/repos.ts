@@ -54,15 +54,29 @@ export function matchRepos(query: string, repos: Repo[]): Repo[] {
 
 export type Target = { cwd: string; prompt?: string } | { error: string };
 
+/** The first word of a new-chat line. */
+function headOf(text: string): { head: string; rest: string } {
+  const space = text.search(/\s/);
+  return space === -1 ? { head: text, rest: "" } : { head: text.slice(0, space), rest: text.slice(space + 1).trim() };
+}
+
+function isPath(head: string): boolean {
+  return head === "." || head === ".." || head.startsWith("/") || head.startsWith("./") || head.startsWith("../") || head.startsWith("~");
+}
+
+/** Whether a new-chat line names where the chat runs (`@repo` or a path), or is only a message for here. */
+export function namesPlace(line: string): boolean {
+  const { head } = headOf(line.trim());
+  return head.startsWith("@") || isPath(head);
+}
+
 /**
- * Read a new-chat line: `@repo [first message]`, a path (`./x`, `~/x`, `/x`)
+ * Read a new-chat line: `@repo [first message]`, a path (`.`, `./x`, `~/x`, `/x`)
  * with an optional message, or just a message for a chat in the current folder.
  */
 export function parseTarget(line: string, repos: Repo[], here: string): Target {
   const text = line.trim();
-  const space = text.search(/\s/);
-  const head = space === -1 ? text : text.slice(0, space);
-  const rest = space === -1 ? "" : text.slice(space + 1).trim();
+  const { head, rest } = headOf(text);
   const prompt = rest || undefined;
   if (head.startsWith("@")) {
     const name = head.slice(1);
@@ -74,7 +88,7 @@ export function parseTarget(line: string, repos: Repo[], here: string): Target {
     }
     return { cwd: first.path, prompt };
   }
-  if (head.startsWith("/") || head.startsWith("./") || head.startsWith("../") || head.startsWith("~")) {
+  if (isPath(head)) {
     const cwd = resolve(here, expandHome(head));
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return { error: `${head} is not a folder` };
     return { cwd, prompt };
