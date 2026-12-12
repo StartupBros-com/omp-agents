@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { splitKeys } from "../src/app.ts";
 import { splitCommand } from "../src/config.ts";
 import { EscapeReader, latin1Encode } from "../src/escapes.ts";
 import { type InputPiece, KeyParser } from "../src/keys.ts";
+import { ListInput, listKey } from "../src/listkeys.ts";
 import { ModeTracker } from "../src/modes.ts";
+import { Prompt } from "../src/prompt.ts";
 import { encodeData, encodeJson, type Frame, FrameDecoder } from "../src/protocol.ts";
-import { findRepos, parseTarget } from "../src/repos.ts";
+import { findRepos, namesPlace, parseTarget } from "../src/repos.ts";
 import { answerQuery, ReplyCollector } from "../src/replies.ts";
 
 const enc = (s: string) => latin1Encode(s);
@@ -310,9 +311,83 @@ describe("key parser", () => {
 
 describe("list keys", () => {
   test("a character whose bytes arrive in two reads comes out whole", () => {
-    const decoder = new TextDecoder();
-    expect(splitKeys(new Uint8Array([0x61, 0xcf]), decoder)).toEqual(["a"]);
-    expect(splitKeys(new Uint8Array([0x80, 0x62]), decoder)).toEqual(["π", "b"]);
+    const input = new ListInput();
+    expect(input.push(new Uint8Array([0x61, 0xcf]))).toEqual(["a"]);
+    expect(input.push(new Uint8Array([0x80, 0x62]))).toEqual(["π", "b"]);
+  });
+
+  test("an arrow split across reads comes out as one key, at every split", () => {
+    const keys = "x\x1b[B\x1bOAy";
+    for (const got of everySplit(enc(keys), () => new ListInput())) expect(got.flat()).toEqual(["x", "\x1b[B", "\x1bOA", "y"]);
+  });
+
+  test("a lone ESC is held, then comes out as the Esc key", () => {
+    const input = new ListInput();
+    expect(input.push(enc("ab\x1b"))).toEqual(["a", "b"]);
+    expect(input.pending).toBe(true);
+    expect(input.flush()).toEqual(["\x1b"]);
+    expect(input.pending).toBe(false);
+  });
+
+  test("an ESC followed by a digit in the next read is Alt+digit", () => {
+    const input = new ListInput();
+    expect(input.push(enc("\x1b"))).toEqual([]);
+    expect(input.push(enc("2"))).toEqual(["\x1b2"]);
+  });
+
+  test("keys get names; letters, digits and spaces type", () => {
+    expect(listKey("\x1b[A")).toEqual({ name: "up" });
+    expect(listKey("\x1bOB")).toEqual({ name: "down" });
+    expect(listKey("\x1b[5~")).toEqual({ name: "pageup" });
+    expect(listKey("\r")).toEqual({ name: "enter" });
+    expect(listKey("\x18")).toEqual({ name: "ctrl-x" });
+    expect(listKey("\x1b3")).toEqual({ name: "alt-3" });
+    expect(listKey("\x1b0")).toBeNull();
+    expect(listKey("n")).toEqual({ text: "n" });
+    expect(listKey("7")).toEqual({ text: "7" });
+    expect(listKey(" ")).toEqual({ text: " " });
+    expect(listKey("π")).toEqual({ text: "π" });
+    expect(listKey("\x1b[99;9X")).toBeNull();
+    expect(listKey("\x02")).toBeNull();
+  });
+});
+
+describe("prompt", () => {
+  test("edits at the cursor, by characters", () => {
+    const p = new Prompt();
+    p.insert("fix 🐛 now");
+    expect(p.text).toBe("fix 🐛 now");
+    p.left();
+    p.left();
+    p.left();
+    p.left();
+    expect(p.parts).toEqual({ before: "fix 🐛", at: " ", after: "now" });
+    p.backspace();
+    expect(p.text).toBe("fix  now");
+    p.insert("the");
+    expect(p.text).toBe("fix the now");
+    p.deleteForward();
+    expect(p.text).toBe("fix thenow");
+    p.killToEnd();
+    expect(p.text).toBe("fix the");
+    p.killWord();
+    expect(p.text).toBe("fix ");
+    p.home();
+    p.insert("> ");
+    expect(p.text).toBe("> fix ");
+    p.killToStart();
+    expect(p.text).toBe("fix ");
+    p.end();
+    expect(p.atEnd).toBe(true);
+    p.clear();
+    expect(p.empty).toBe(true);
+  });
+
+  test("set puts the cursor at the end", () => {
+    const p = new Prompt();
+    p.set("@repo ");
+    expect(p.cursor).toBe(6);
+    expect(p.atEnd).toBe(true);
   });
 });
 
@@ -337,6 +412,13 @@ describe("repos", () => {
       expect(parseTarget("./notes hi", repos, dir)).toEqual({ cwd: join(dir, "notes"), prompt: "hi" });
       expect(parseTarget("just a message", repos, dir)).toEqual({ cwd: dir, prompt: "just a message" });
       expect(parseTarget("", repos, dir)).toEqual({ cwd: dir, prompt: undefined });
+      expect(parseTarget(".", repos, dir)).toEqual({ cwd: dir, prompt: undefined });
+      expect(parseTarget(".. look around", repos, join(dir, "notes"))).toEqual({ cwd: dir, prompt: "look around" });
+      expect(namesPlace("@beta")).toBe(true);
+      expect(namesPlace("~/x hi")).toBe(true);
+      expect(namesPlace(".")).toBe(true);
+      expect(namesPlace("hey")).toBe(false);
+      expect(namesPlace("...hmm")).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

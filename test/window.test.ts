@@ -74,7 +74,7 @@ describe("window", () => {
     const left = w.out.mark();
     w.type("\x1b0");
     await w.out.waitFor(/1 running/, 3000, left);
-    w.type("n\r"); // second chat, no message: opens it
+    w.type(".\r"); // second chat here, no message: opens it
     await waitFor(async () => (await sessions(box!)).length === 2, 5000, "a second chat");
     await waitFor(async () => (await sessions(box!))[1]!.attached, 5000, "the second chat to open");
     w.type("\x1b1");
@@ -86,7 +86,7 @@ describe("window", () => {
     await w.out.waitFor("pong");
   });
 
-  test("ending a chat ends the one the question named, even if the list changed before the answer", async () => {
+  test("a second Ctrl+X ends the chat the first one named, even if rows moved in between", async () => {
     box = new Sandbox();
     await box.startDaemon();
     const c = await box.connect();
@@ -97,12 +97,12 @@ describe("window", () => {
     const w = open([]);
     await w.out.waitFor(/2 running/, 8000);
     const mark = w.out.mark();
-    w.type("jx"); // select the second row, "asked", and ask to end it
-    await w.out.waitFor(/End chat 2 \(asked\)\? y\/n/, 3000, mark);
+    w.type("\x1b[B\x18"); // highlight the second row, "asked", and press Ctrl+X once
+    await w.out.waitFor(/Press ctrl\+x again to end asked/, 3000, mark);
     await c.request({ op: "kill", session: "gone" }); // another window clears the ended chat: rows move up
     await waitFor(async () => (await sessions(box!)).length === 2, 3000, "the ended chat to be cleared");
     await Bun.sleep(200); // let the list update reach the window
-    w.type("y");
+    w.type("\x18");
     const byName = async (name: string) => (await sessions(box!)).find(s => s.name === name)!;
     await waitFor(async () => (await byName("asked")).state === "exited", 5000, "the chat the question named to end");
     expect((await byName("other")).state).toBe("running");
@@ -118,7 +118,7 @@ describe("window", () => {
     c.close();
     const w = open([]);
     await w.out.waitFor(/2 running/, 8000);
-    w.type("12"); // one read: "1" opens chat 1; "2" must not open chat 2 behind it
+    w.type("\x1b1\x1b2"); // one read: Alt+1 opens chat 1; Alt+2 must not open chat 2 behind it
     await waitFor(async () => (await sessions(box!))[0]!.attached, 5000, "chat 1 to open");
     await Bun.sleep(500);
     const list = await sessions(box);
@@ -160,8 +160,7 @@ describe("window", () => {
   test("a first message starts the chat in the background and stays on the list", async () => {
     box = new Sandbox({ FIXTURE_DRAW_ON_START: "1" });
     const w = open([]);
-    // Typed at once, while the window may still be asking the terminal what it supports: nothing may be lost.
-    w.type("n");
+    // Typed straight away, with no key first, while the window may still be asking the terminal what it supports: nothing may be lost.
     w.type("hello there\r");
     await w.out.waitFor(/Started/, 5000);
     const [chat] = await sessions(box);
@@ -169,14 +168,14 @@ describe("window", () => {
     expect(chat!.attached).toBe(false);
   });
 
-  test("q quits the list and says the chats are still running", async () => {
+  test("Ctrl+C on an empty prompt quits the list and says the chats are still running", async () => {
     box = new Sandbox({ FIXTURE_DRAW_ON_START: "1" });
     const w = open(["new"]);
     await w.out.waitFor(/SCREEN/, 8000);
     const left = w.out.mark();
     w.type("\x1c");
     await w.out.waitFor(/1 running/, 3000, left);
-    w.type("q");
+    w.type("\x03");
     await w.proc.exited;
     expect(w.out.text).toContain("1 chat still running");
     expect((await sessions(box)).length).toBe(1);

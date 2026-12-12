@@ -140,11 +140,12 @@ export class Collector {
 
   async waitFor(needle: string | RegExp, ms = 5000, from = 0): Promise<void> {
     const seen = () => this.text.slice(from);
-    await waitFor(
-      () => (typeof needle === "string" ? seen().includes(needle) : needle.test(seen())),
-      ms,
-      `output ${String(needle)}; got ${JSON.stringify(seen().slice(-400))}`,
-    );
+    try {
+      await waitFor(() => (typeof needle === "string" ? seen().includes(needle) : needle.test(seen())), ms, `output ${JSON.stringify(String(needle))}`);
+    } catch (err) {
+      // Show what had arrived when the wait gave up, not when it began.
+      throw new Error(`${(err as Error).message}; got ${JSON.stringify(seen().slice(-400))}`);
+    }
   }
 }
 
