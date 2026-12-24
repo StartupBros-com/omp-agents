@@ -34,7 +34,7 @@
     "terminal"
   ],
   "devDependencies": {
-    "@types/bun": "^1.3.0",
+    "@types/bun": "^1.5.0",
     "typescript": "^5.9.0"
   }
 }
